@@ -40,21 +40,15 @@ workflows:
 
           if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/gradlew" ]; then
             echo "ERROR: Gradle project or wrapper not found!"
-            find "$SOURCE_DIR" -maxdepth 4 -type f | head -100
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "ERROR: Gradle wrapper JAR missing!"
             exit 1
           fi
 
           chmod +x "$PROJECT_DIR/gradlew"
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
-          echo "Found project: $PROJECT_DIR"
+          echo "Project: $PROJECT_DIR"
 
-      - name: 3. Configure Android SDK
+      - name: 3. Install Android SDK 37
         script: |
           set -e
 
@@ -64,27 +58,20 @@ workflows:
           echo "ANDROID_HOME=$ANDROID_HOME"
           java -version
 
-          SDKMANAGER=""
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          elif [ -x "$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager" ]; then
+          if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER="$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager"
-          else
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
-              -type f -name sdkmanager -print -quit 2>/dev/null || true)"
           fi
 
-          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
-            echo "ERROR: Modern cmdline-tools sdkmanager not found!"
-            echo "Old tools/bin/sdkmanager will not be used."
-            find "$ANDROID_HOME/cmdline-tools" -maxdepth 5 -type f \
-              2>/dev/null | head -100
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: Modern SDK Manager not found!"
+            find "$ANDROID_HOME/cmdline-tools" \
+              -name sdkmanager -type f 2>/dev/null || true
             exit 1
           fi
 
-          echo "Using modern SDK Manager: $SDKMANAGER"
-
+          echo "Using: $SDKMANAGER"
           "$SDKMANAGER" --version
 
           yes | "$SDKMANAGER" \
@@ -93,19 +80,20 @@ workflows:
 
           "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
+            --channel=0 \
             "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
 
-          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
-            echo "ERROR: Android SDK 36 installation failed!"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37.0" ]; then
+            echo "ERROR: Android SDK 37.0 was not installed!"
             exit 1
           fi
 
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$CM_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$CM_ENV"
 
-          echo "Android SDK 36 is ready."
+          echo "Android SDK 37.0 installed successfully."
 
       - name: 4. Validate project configuration
         script: |
@@ -118,33 +106,18 @@ workflows:
           test -f app/build.gradle.kts
           test -f gradle/libs.versions.toml
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          import sys
-
-          path = Path("app/build.gradle.kts")
-          content = path.read_text()
-
-          for name in ("compileSdk", "targetSdk"):
-              pattern = rf"(?m)^(\s*{name}\s*=\s*)37(\s*(?://.*)?$)"
-              content, count = re.subn(pattern, rf"\g<1>36\2", content)
-
-              if count != 1:
-                  print(f"ERROR: Expected one {name} = 37, found {count}")
-                  sys.exit(1)
-
-          path.write_text(content)
-          print("Android SDK versions configured for 36.")
-          PY
+          echo "Checking Android configuration..."
 
           grep -nE 'compileSdk|targetSdk|applicationId|versionName' \
             app/build.gradle.kts
 
-          grep -q 'compileSdk = 36' app/build.gradle.kts
-          grep -q 'targetSdk = 36' app/build.gradle.kts
+          grep -Eq 'compileSdk = 37([[:space:]]|$)' \
+            app/build.gradle.kts
 
-          echo "Project configuration validated."
+          grep -Eq 'targetSdk = 37([[:space:]]|$)' \
+            app/build.gradle.kts
+
+          echo "Original SDK 37 configuration preserved."
 
       - name: 5. Build Streamly APK
         script: |
@@ -162,9 +135,9 @@ workflows:
             clean \
             assembleDebug
 
-          echo "Gradle build completed."
+          echo "Streamly build completed."
 
-      - name: 6. Verify APK
+      - name: 6. Verify and export APK
         script: |
           set -e
 
@@ -181,7 +154,7 @@ workflows:
           cp "$APK_PATH" \
             "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
-          echo "APK generated successfully:"
+          echo "APK successfully generated:"
           ls -lh "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
     artifacts:
