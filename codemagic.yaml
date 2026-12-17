@@ -9,7 +9,7 @@ workflows:
       java: 21
 
     scripts:
-      - name: Check ZIP archive
+      - name: 1. Check Streamly archive
         script: |
           set -e
 
@@ -17,35 +17,51 @@ workflows:
 
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: Streamly ZIP not found!"
-            ls -la "$CM_BUILD_DIR"
+            ls -lah "$CM_BUILD_DIR"
             exit 1
           fi
 
-      - name: Extract Streamly project
+          echo "ZIP archive found."
+          unzip -t "$ZIP_FILE" | tail -2
+
+      - name: 2. Extract Android project
         script: |
           set -e
 
-          mkdir -p "$CM_BUILD_DIR/source"
-          unzip -q "$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip" \
-            -d "$CM_BUILD_DIR/source"
+          SOURCE_DIR="$CM_BUILD_DIR/source"
+          mkdir -p "$SOURCE_DIR"
 
-          PROJECT_DIR="$CM_BUILD_DIR/source/Xtra-master"
+          unzip -q \
+            "$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip" \
+            -d "$SOURCE_DIR"
 
-          if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
-            echo "ERROR: Gradle project not found!"
-            find "$CM_BUILD_DIR/source" -name settings.gradle.kts -o -name settings.gradle
+          PROJECT_DIR="$(find "$SOURCE_DIR" -type f \
+            \( -name settings.gradle.kts -o -name settings.gradle \) \
+            -print -quit | xargs dirname)"
+
+          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            echo "ERROR: Gradle project or wrapper not found!"
+            find "$SOURCE_DIR" -maxdepth 4 -type f | head -100
             exit 1
           fi
 
-          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "ERROR: Gradle wrapper not found!"
+          if [ ! -f "$PROJECT_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "ERROR: Gradle wrapper JAR missing!"
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/debug-keystore.jks" ]; then
+            echo "ERROR: Debug keystore missing!"
             exit 1
           fi
 
           chmod +x "$PROJECT_DIR/gradlew"
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
 
-      - name: Configure Android SDK
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: 3. Configure Java and Android SDK
         script: |
           set -e
 
@@ -53,58 +69,124 @@ workflows:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
           echo "ANDROID_HOME=$ANDROID_HOME"
+          java -version
 
-          if ! command -v sdkmanager >/dev/null 2>&1; then
-            if [ -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-              export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
-            elif [ -f "$ANDROID_HOME/tools/bin/sdkmanager" ]; then
-              export PATH="$ANDROID_HOME/tools/bin:$PATH"
-            else
-              echo "ERROR: sdkmanager not found!"
-              find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null || true
-              exit 1
-            fi
+          SDKMANAGER="$(command -v sdkmanager || true)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" \
+              -type f -name sdkmanager -print -quit 2>/dev/null || true)"
           fi
 
-          yes | sdkmanager --licenses || true
-
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-37" \
-            "build-tools;37.0.0"
-
-          sdkmanager --list_installed
-
-          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
-            echo "ERROR: Android SDK Platform 37 installation failed!"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found!"
+            find "$ANDROID_HOME" -maxdepth 5 -type f | head -100
             exit 1
           fi
 
-          echo "Android SDK Platform 37 is ready."
+          echo "Using SDK Manager: $SDKMANAGER"
 
-      - name: Build Streamly Debug APK
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses || true
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-36" ]; then
+            echo "ERROR: Android SDK 36 installation failed!"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$CM_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$CM_ENV"
+
+          echo "Android SDK 36 ready."
+
+      - name: 4. Validate and configure project
         script: |
           set -e
 
           cd "$PROJECT_DIR"
 
+          echo "Checking Gradle configuration..."
+
+          test -f settings.gradle.kts
+          test -f build.gradle.kts
+          test -f app/build.gradle.kts
+          test -f gradle/libs.versions.toml
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          path = Path("app/build.gradle.kts")
+          text = path.read_text()
+
+          for name in ("compileSdk", "targetSdk"):
+              pattern = rf"(?m)^(\s*{name}\s*=\s*)37(\s*(?:#.*|//.*)?$)"
+              text, count = re.subn(pattern, rf"\g<1>36\2", text)
+
+              if count != 1:
+                  print(f"ERROR: Expected exactly one {name} = 37; found {count}")
+                  sys.exit(1)
+
+          path.write_text(text)
+
+          print("compileSdk and targetSdk changed to 36.")
+          PY
+
+          grep -nE 'compileSdk|targetSdk|applicationId|versionName' \
+            app/build.gradle.kts
+
+          grep -q 'compileSdk = 36' app/build.gradle.kts
+          grep -q 'targetSdk = 36' app/build.gradle.kts
+
+          sed -i.bak \
+            's/networkTimeout=10000/networkTimeout=120000/' \
+            gradle/wrapper/gradle-wrapper.properties
+
+          sed -i.bak \
+            's/retries=0/retries=3/' \
+            gradle/wrapper/gradle-wrapper.properties
+
+          echo "Project validation complete."
+
+      - name: 5. Build Streamly Debug APK
+        script: |
+          set -e
+
+          cd "$PROJECT_DIR"
+
+          echo "Java:"
           java -version
+
+          echo "Gradle:"
           ./gradlew --version
+
+          echo "Starting Android build..."
 
           ./gradlew \
             --no-daemon \
             --stacktrace \
+            --warning-mode all \
             clean \
             assembleDebug
 
-      - name: Prepare APK
+          echo "Gradle build completed."
+
+      - name: 6. Verify and export APK
         script: |
           set -e
 
           APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: APK was not generated!"
+            echo "ERROR: APK file was not generated!"
             find "$PROJECT_DIR/app/build/outputs" -type f || true
             exit 1
           fi
@@ -114,9 +196,9 @@ workflows:
           cp "$APK_PATH" \
             "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
-          ls -lh "$CM_BUILD_DIR/output"
+          echo "APK successfully generated:"
+          ls -lh "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
     artifacts:
       - output/*.apk
-      - source/Xtra-master/app/build/outputs/apk/**/*.apk
-      - source/Xtra-master/app/build/reports/**
+      - source/**/build/reports/**
