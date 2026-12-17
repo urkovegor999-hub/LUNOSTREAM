@@ -21,7 +21,6 @@ workflows:
             exit 1
           fi
 
-          echo "ZIP archive found."
           unzip -t "$ZIP_FILE" | tail -2
 
       - name: 2. Extract Android project
@@ -50,18 +49,12 @@ workflows:
             exit 1
           fi
 
-          if [ ! -f "$PROJECT_DIR/app/debug-keystore.jks" ]; then
-            echo "ERROR: Debug keystore missing!"
-            exit 1
-          fi
-
           chmod +x "$PROJECT_DIR/gradlew"
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
+          echo "Found project: $PROJECT_DIR"
 
-          echo "Project directory: $PROJECT_DIR"
-
-      - name: 3. Configure Java and Android SDK
+      - name: 3. Configure Android SDK
         script: |
           set -e
 
@@ -71,20 +64,28 @@ workflows:
           echo "ANDROID_HOME=$ANDROID_HOME"
           java -version
 
-          SDKMANAGER="$(command -v sdkmanager || true)"
+          SDKMANAGER=""
 
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(find "$ANDROID_HOME" \
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -x "$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager" ]; then
+            SDKMANAGER="$ANDROID_HOME/cmdline-tools/22.0/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
               -type f -name sdkmanager -print -quit 2>/dev/null || true)"
           fi
 
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found!"
-            find "$ANDROID_HOME" -maxdepth 5 -type f | head -100
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: Modern cmdline-tools sdkmanager not found!"
+            echo "Old tools/bin/sdkmanager will not be used."
+            find "$ANDROID_HOME/cmdline-tools" -maxdepth 5 -type f \
+              2>/dev/null | head -100
             exit 1
           fi
 
-          echo "Using SDK Manager: $SDKMANAGER"
+          echo "Using modern SDK Manager: $SDKMANAGER"
+
+          "$SDKMANAGER" --version
 
           yes | "$SDKMANAGER" \
             --sdk_root="$ANDROID_HOME" \
@@ -104,15 +105,13 @@ workflows:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$CM_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$CM_ENV"
 
-          echo "Android SDK 36 ready."
+          echo "Android SDK 36 is ready."
 
-      - name: 4. Validate and configure project
+      - name: 4. Validate project configuration
         script: |
           set -e
 
           cd "$PROJECT_DIR"
-
-          echo "Checking Gradle configuration..."
 
           test -f settings.gradle.kts
           test -f build.gradle.kts
@@ -125,19 +124,18 @@ workflows:
           import sys
 
           path = Path("app/build.gradle.kts")
-          text = path.read_text()
+          content = path.read_text()
 
           for name in ("compileSdk", "targetSdk"):
-              pattern = rf"(?m)^(\s*{name}\s*=\s*)37(\s*(?:#.*|//.*)?$)"
-              text, count = re.subn(pattern, rf"\g<1>36\2", text)
+              pattern = rf"(?m)^(\s*{name}\s*=\s*)37(\s*(?://.*)?$)"
+              content, count = re.subn(pattern, rf"\g<1>36\2", content)
 
               if count != 1:
-                  print(f"ERROR: Expected exactly one {name} = 37; found {count}")
+                  print(f"ERROR: Expected one {name} = 37, found {count}")
                   sys.exit(1)
 
-          path.write_text(text)
-
-          print("compileSdk and targetSdk changed to 36.")
+          path.write_text(content)
+          print("Android SDK versions configured for 36.")
           PY
 
           grep -nE 'compileSdk|targetSdk|applicationId|versionName' \
@@ -146,29 +144,16 @@ workflows:
           grep -q 'compileSdk = 36' app/build.gradle.kts
           grep -q 'targetSdk = 36' app/build.gradle.kts
 
-          sed -i.bak \
-            's/networkTimeout=10000/networkTimeout=120000/' \
-            gradle/wrapper/gradle-wrapper.properties
+          echo "Project configuration validated."
 
-          sed -i.bak \
-            's/retries=0/retries=3/' \
-            gradle/wrapper/gradle-wrapper.properties
-
-          echo "Project validation complete."
-
-      - name: 5. Build Streamly Debug APK
+      - name: 5. Build Streamly APK
         script: |
           set -e
 
           cd "$PROJECT_DIR"
 
-          echo "Java:"
           java -version
-
-          echo "Gradle:"
           ./gradlew --version
-
-          echo "Starting Android build..."
 
           ./gradlew \
             --no-daemon \
@@ -179,14 +164,14 @@ workflows:
 
           echo "Gradle build completed."
 
-      - name: 6. Verify and export APK
+      - name: 6. Verify APK
         script: |
           set -e
 
           APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK_PATH" ]; then
-            echo "ERROR: APK file was not generated!"
+            echo "ERROR: APK was not generated!"
             find "$PROJECT_DIR/app/build/outputs" -type f || true
             exit 1
           fi
@@ -196,7 +181,7 @@ workflows:
           cp "$APK_PATH" \
             "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
-          echo "APK successfully generated:"
+          echo "APK generated successfully:"
           ls -lh "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
 
     artifacts:
