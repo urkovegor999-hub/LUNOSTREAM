@@ -1,3 +1,4 @@
+
 workflows:
   streamly-android:
     name: Streamly Android APK
@@ -11,11 +12,11 @@ workflows:
       - name: Check ZIP archive
         script: |
           set -e
+
           ZIP_FILE="$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: Streamly ZIP not found!"
-            echo "Upload Streamly-Android-Source-v0.3.zip to repository root."
             ls -la "$CM_BUILD_DIR"
             exit 1
           fi
@@ -23,6 +24,7 @@ workflows:
       - name: Extract Streamly project
         script: |
           set -e
+
           mkdir -p "$CM_BUILD_DIR/source"
           unzip -q "$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip" \
             -d "$CM_BUILD_DIR/source"
@@ -31,6 +33,7 @@ workflows:
 
           if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
             echo "ERROR: Gradle project not found!"
+            find "$CM_BUILD_DIR/source" -name settings.gradle.kts -o -name settings.gradle
             exit 1
           fi
 
@@ -46,24 +49,43 @@ workflows:
         script: |
           set -e
 
-          export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/share/android-sdk}"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
           echo "ANDROID_HOME=$ANDROID_HOME"
 
-          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
-            if command -v sdkmanager >/dev/null 2>&1; then
-              yes | sdkmanager --licenses || true
-              sdkmanager "platforms;android-37"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            if [ -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+              export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+            elif [ -f "$ANDROID_HOME/tools/bin/sdkmanager" ]; then
+              export PATH="$ANDROID_HOME/tools/bin:$PATH"
             else
-              echo "ERROR: Android SDK Platform 37 is not installed."
+              echo "ERROR: sdkmanager not found!"
+              find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null || true
               exit 1
             fi
           fi
 
+          yes | sdkmanager --licenses || true
+
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-37" \
+            "build-tools;37.0.0"
+
+          sdkmanager --list_installed
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            echo "ERROR: Android SDK Platform 37 installation failed!"
+            exit 1
+          fi
+
+          echo "Android SDK Platform 37 is ready."
+
       - name: Build Streamly Debug APK
         script: |
           set -e
+
           cd "$PROJECT_DIR"
 
           java -version
