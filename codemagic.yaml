@@ -1,0 +1,100 @@
+workflows:
+  streamly-android:
+    name: Streamly Android APK
+    max_build_duration: 90
+    instance_type: mac_mini_m2
+
+    environment:
+      java: 21
+
+    scripts:
+      - name: Check ZIP archive
+        script: |
+          set -e
+          ZIP_FILE="$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: Streamly ZIP not found!"
+            echo "Upload Streamly-Android-Source-v0.3.zip to repository root."
+            ls -la "$CM_BUILD_DIR"
+            exit 1
+          fi
+
+      - name: Extract Streamly project
+        script: |
+          set -e
+          mkdir -p "$CM_BUILD_DIR/source"
+          unzip -q "$CM_BUILD_DIR/Streamly-Android-Source-v0.3.zip" \
+            -d "$CM_BUILD_DIR/source"
+
+          PROJECT_DIR="$CM_BUILD_DIR/source/Xtra-master"
+
+          if [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "ERROR: Gradle project not found!"
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            echo "ERROR: Gradle wrapper not found!"
+            exit 1
+          fi
+
+          chmod +x "$PROJECT_DIR/gradlew"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$CM_ENV"
+
+      - name: Configure Android SDK
+        script: |
+          set -e
+
+          export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            if command -v sdkmanager >/dev/null 2>&1; then
+              yes | sdkmanager --licenses || true
+              sdkmanager "platforms;android-37"
+            else
+              echo "ERROR: Android SDK Platform 37 is not installed."
+              exit 1
+            fi
+          fi
+
+      - name: Build Streamly Debug APK
+        script: |
+          set -e
+          cd "$PROJECT_DIR"
+
+          java -version
+          ./gradlew --version
+
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            clean \
+            assembleDebug
+
+      - name: Prepare APK
+        script: |
+          set -e
+
+          APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK_PATH" ]; then
+            echo "ERROR: APK was not generated!"
+            find "$PROJECT_DIR/app/build/outputs" -type f || true
+            exit 1
+          fi
+
+          mkdir -p "$CM_BUILD_DIR/output"
+
+          cp "$APK_PATH" \
+            "$CM_BUILD_DIR/output/Streamly-v0.3-debug.apk"
+
+          ls -lh "$CM_BUILD_DIR/output"
+
+    artifacts:
+      - output/*.apk
+      - source/Xtra-master/app/build/outputs/apk/**/*.apk
+      - source/Xtra-master/app/build/reports/**
